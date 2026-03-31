@@ -1,0 +1,105 @@
+name: Deploy to Production
+
+on:
+  workflow_run:
+    workflows: ["Build, Sign, and Attest"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: 'Image digest to deploy (sha256:...)'
+        required: true
+      commit_sha:
+        description: 'Source commit SHA'
+        required: false
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/demo-app
+  GATE_URL: ${{ vars.GATE_URL || 'http://localhost:8080' }}
+
+jobs:
+  gate-check:
+    name: Supply Chain Gate Verification
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    outputs:
+      approved: ${{ steps.gate.outputs.approved }}
+      decision-id: ${{ steps.gate.outputs.decision_id }}
+
+    steps:
+      - name: Determine image reference
+        id: image-ref
+        run: |
+          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
+            echo "ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ github.event.inputs.image_digest }}" >> $GITHUB_OUTPUT
+            echo "commit=${{ github.event.inputs.commit_sha }}" >> $GITHUB_OUTPUT
+          else
+            # Get digest from the triggering workflow run artifacts or use latest
+            echo "ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest" >> $GITHUB_OUTPUT
+            echo "commit=${{ github.sha }}" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Call Supply Chain Gate
+        id: gate
+        run: |
+          RESPONSE=$(curl -sf \
+            -X POST "${{ env.GATE_URL }}/v1/verify" \
+            -H "Content-Type: application/json" \
+            -d '{
+              "image": "${{ steps.image-ref.outputs.ref }}",
+              "target_env": "production",
+              "requester": "github-actions/${{ github.workflow }}",
+              "workflow_run_url": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              "commit_sha": "${{ steps.image-ref.outputs.commit }}"
+            }' || echo '{"approved":false,"reasons":["gate service unavailable"]}')
+
+          echo "Gate response: $RESPONSE"
+          APPROVED=$(echo "$RESPONSE" | jq -r '.approved')
+          DECISION_ID=$(echo "$RESPONSE" | jq -r '.decision_id // "unknown"')
+          REASONS=$(echo "$RESPONSE" | jq -r '.reasons // [] | join(", ")')
+
+          echo "approved=$APPROVED" >> $GITHUB_OUTPUT
+          echo "decision_id=$DECISION_ID" >> $GITHUB_OUTPUT
+
+          echo "## Gate Decision: $([ "$APPROVED" == "true" ] && echo "✅ APPROVED" || echo "❌ DENIED")" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Decision ID | \`$DECISION_ID\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Image | \`${{ steps.image-ref.outputs.ref }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Approved | $APPROVED |" >> $GITHUB_STEP_SUMMARY
+          [ -n "$REASONS" ] && echo "| Reasons | $REASONS |" >> $GITHUB_STEP_SUMMARY || true
+
+          if [ "$APPROVED" != "true" ]; then
+            echo "::error::Gate denied deployment: $REASONS"
+            exit 1
+          fi
+
+  deploy:
+    name: Deploy
+    needs: gate-check
+    runs-on: ubuntu-latest
+    if: ${{ needs.gate-check.outputs.approved == 'true' }}
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy (placeholder)
+        run: |
+          echo "Deploying ${{ needs.gate-check.outputs.decision-id }}"
+          echo "In a real pipeline this would:"
+          echo "  - Update Kubernetes deployment image tag"
+          echo "  - Trigger ArgoCD sync"
+          echo "  - Run helm upgrade"
+          echo "  etc."
+          echo ""
+          echo "Gate decision ID: ${{ needs.gate-check.outputs.decision-id }}"

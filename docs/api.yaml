@@ -1,0 +1,315 @@
+openapi: 3.0.3
+info:
+  title: Supply Chain Gate API
+  description: |
+    Cryptographic trust checkpoint for container deployments.
+    Verifies cosign signatures, SLSA provenance, and OPA policy before allowing deployments.
+  version: 1.0.0
+  contact:
+    name: Supply Chain Gate
+    url: https://github.com/user/supply-chain-gate
+
+servers:
+  - url: http://localhost:8080
+    description: Local development
+
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      operationId: getHealth
+      tags: [Operations]
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  time:
+                    type: string
+                    format: date-time
+
+  /v1/verify:
+    post:
+      summary: Verify an image for deployment
+      description: |
+        Verifies that the image:
+        1. Has a valid cosign signature from an approved GitHub Actions identity
+        2. Has SLSA provenance attestation recording the source commit and workflow
+        3. Satisfies OPA policy rules for the target environment
+
+        Returns `approved: true` (HTTP 200) or `approved: false` (HTTP 403) with denial reasons.
+      operationId: verifyImage
+      tags: [Gate]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+            examples:
+              production:
+                summary: Production deployment request
+                value:
+                  image: ghcr.io/owner/app@sha256:abc123def456
+                  target_env: production
+                  requester: github-actions/deploy-prod
+                  workflow_run_url: https://github.com/owner/repo/actions/runs/12345
+                  commit_sha: deadbeef1234567890
+      responses:
+        '200':
+          description: Image approved for deployment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyResponse'
+              example:
+                approved: true
+                decision_id: dec_1a2b3c4d5e
+                reasons: []
+                evidence:
+                  image_ref: ghcr.io/owner/app@sha256:abc123
+                  target_env: production
+                  signing_identity: https://github.com/owner/repo/.github/workflows/build.yml@refs/heads/main
+                  signing_issuer: https://token.actions.githubusercontent.com
+                  source_repo: github.com/owner/repo
+                  source_commit: deadbeef1234
+                  source_ref: refs/heads/main
+                  policy_version: "1711111111"
+                  verified_at: "2026-03-22T10:00:00Z"
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: Image denied — does not meet policy requirements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyResponse'
+              example:
+                approved: false
+                decision_id: dec_9z8y7x6w5v
+                reasons:
+                  - Image has no valid cosign signature from an approved identity
+                  - No SLSA provenance attestation found
+                evidence:
+                  image_ref: ghcr.io/attacker/evil:latest
+                  target_env: production
+                  verified_at: "2026-03-22T10:00:00Z"
+        '503':
+          description: Verification service unavailable (gate is fail-closed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v1/audit:
+    get:
+      summary: Query the audit log
+      description: Returns gate decisions with filtering and pagination.
+      operationId: listAudit
+      tags: [Audit]
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of decisions to return (default 50)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+        - name: approved
+          in: query
+          description: Filter by approval status
+          schema:
+            type: boolean
+        - name: env
+          in: query
+          description: Filter by target environment
+          schema:
+            type: string
+            enum: [dev, staging, production]
+        - name: digest
+          in: query
+          description: Filter by image digest
+          schema:
+            type: string
+            example: sha256:abc123
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  decisions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Decision'
+                  stats:
+                    $ref: '#/components/schemas/AuditStats'
+
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      operationId: getMetrics
+      tags: [Operations]
+      responses:
+        '200':
+          description: Prometheus text format metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /ui:
+    get:
+      summary: Web dashboard
+      operationId: getDashboard
+      tags: [Operations]
+      responses:
+        '200':
+          description: Audit dashboard HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+
+components:
+  schemas:
+    VerifyRequest:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          description: |
+            Container image reference. Should use digest form for determinism:
+            `ghcr.io/owner/app@sha256:abc123`
+            Tag form is also accepted: `ghcr.io/owner/app:main`
+          example: ghcr.io/owner/app@sha256:abc123def456789
+        target_env:
+          type: string
+          description: Target deployment environment. Determines which OPA policy rules apply.
+          enum: [dev, staging, production]
+          default: dev
+        requester:
+          type: string
+          description: Identity of the caller (logged in audit record)
+          example: github-actions/deploy-prod
+        workflow_run_url:
+          type: string
+          description: URL of the CI workflow run (for audit context)
+          example: https://github.com/owner/repo/actions/runs/12345
+        commit_sha:
+          type: string
+          description: Source commit SHA (used when provenance is unavailable)
+          example: deadbeef1234567890abcdef
+
+    VerifyResponse:
+      type: object
+      properties:
+        approved:
+          type: boolean
+          description: Whether the image is approved for deployment
+        decision_id:
+          type: string
+          description: Unique identifier for this gate decision (for audit lookup)
+          example: dec_1a2b3c4d5e
+        reasons:
+          type: array
+          description: Denial reasons (empty when approved)
+          items:
+            type: string
+          example:
+            - Image has no valid cosign signature from an approved identity
+        evidence:
+          type: object
+          description: Verification evidence collected during the check
+          properties:
+            image_ref:
+              type: string
+            target_env:
+              type: string
+            signing_identity:
+              type: string
+              description: Fulcio certificate SAN (encodes workflow file + ref)
+            signing_issuer:
+              type: string
+            source_repo:
+              type: string
+            source_commit:
+              type: string
+            source_ref:
+              type: string
+            workflow_id:
+              type: string
+            policy_version:
+              type: string
+            verified_at:
+              type: string
+              format: date-time
+
+    Decision:
+      type: object
+      properties:
+        decision_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        image_ref:
+          type: string
+        image_digest:
+          type: string
+        target_env:
+          type: string
+        requester:
+          type: string
+        approved:
+          type: boolean
+        deny_reasons:
+          type: array
+          items:
+            type: string
+        evidence:
+          type: object
+        policy_version:
+          type: string
+        workflow_run_url:
+          type: string
+        commit_sha:
+          type: string
+
+    AuditStats:
+      type: object
+      properties:
+        total:
+          type: integer
+        approved:
+          type: integer
+        denied:
+          type: integer
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+
+tags:
+  - name: Gate
+    description: Core verification endpoints
+  - name: Audit
+    description: Decision history and audit log
+  - name: Operations
+    description: Health, metrics, and observability

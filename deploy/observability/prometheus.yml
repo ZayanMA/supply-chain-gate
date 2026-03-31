@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'supply-chain-gate'
+    static_configs:
+      - targets: ['gate:8080']
+    metrics_path: /metrics

@@ -1,0 +1,90 @@
+name: Demo Attack - Unsigned Image (Expected Failure)
+
+on:
+  workflow_dispatch:
+    inputs:
+      gate_url:
+        description: 'Gate service URL'
+        required: false
+        default: 'http://localhost:8080'
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}/demo-app-unsigned
+
+jobs:
+  attack-simulation:
+    name: "Attack: Push unsigned image and attempt deployment"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build unsigned image (simulating attacker)
+        run: |
+          echo "Building image WITHOUT signing or attestation..."
+          docker build -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:attack ./demo-app
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:attack
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:attack | cut -d@ -f2)
+          echo "Pushed unsigned image with digest: $DIGEST"
+          echo "IMAGE_DIGEST=$DIGEST" >> $GITHUB_ENV
+
+      - name: Attempt to deploy via gate (expected to be BLOCKED)
+        id: attack
+        run: |
+          echo "Attempting to deploy unsigned image through gate..."
+
+          GATE_URL="${{ github.event.inputs.gate_url }}"
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ env.IMAGE_DIGEST }}"
+
+          RESPONSE=$(curl -s \
+            -X POST "$GATE_URL/v1/verify" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"image\": \"$IMAGE\",
+              \"target_env\": \"production\",
+              \"requester\": \"attacker\",
+              \"commit_sha\": \"deadbeef\"
+            }")
+
+          echo "Gate response:"
+          echo "$RESPONSE" | jq .
+
+          APPROVED=$(echo "$RESPONSE" | jq -r '.approved')
+          REASONS=$(echo "$RESPONSE" | jq -r '.reasons // [] | join("\n")')
+
+          if [ "$APPROVED" == "true" ]; then
+            echo "::error::SECURITY FAILURE: Gate approved an unsigned image!"
+            exit 1
+          else
+            echo "::notice::EXPECTED: Gate correctly blocked unsigned image"
+            echo "Denial reasons:"
+            echo "$REASONS"
+          fi
+
+      - name: Summary
+        run: |
+          echo "## Attack Simulation Result" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "✅ **Gate correctly blocked the unsigned image**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "This demonstrates that an attacker who:" >> $GITHUB_STEP_SUMMARY
+          echo "- Builds an image locally or outside approved CI" >> $GITHUB_STEP_SUMMARY
+          echo "- Pushes it directly to the registry" >> $GITHUB_STEP_SUMMARY
+          echo "- Attempts to deploy it through the gate" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Will be blocked** because the image has no:" >> $GITHUB_STEP_SUMMARY
+          echo "- Valid cosign signature from a GitHub Actions OIDC identity" >> $GITHUB_STEP_SUMMARY
+          echo "- SLSA provenance attestation" >> $GITHUB_STEP_SUMMARY

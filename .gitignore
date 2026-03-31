@@ -1,0 +1,34 @@
+# Binaries
+gate
+gatectl
+
+# Database
+*.db
+*.db-wal
+*.db-shm
+
+# Build artifacts
+dist/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+/tmp/
+coverage.out
+coverage.html
+
+# Environment files (never commit these)
+.env
+.env.local
+*.env
+
+# Docker
+docker-compose.override.yml

@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: supply-chain-gate
+  namespace: gate-system
+  labels:
+    app: gate
+spec:
+  selector:
+    app: gate
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gate-data
+  namespace: gate-system
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi

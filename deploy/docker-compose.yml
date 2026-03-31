@@ -1,0 +1,58 @@
+version: '3.9'
+
+services:
+  gate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - GATE_LISTEN_ADDR=:8080
+      - GATE_POLICY_DIR=/app/policies
+      - GATE_DATABASE_PATH=/data/gate.db
+      - GATE_FAIL_CLOSED=true
+      - GATE_ALLOWED_ISSUERS=https://token.actions.githubusercontent.com
+      # Set these to enable GHCR pulls:
+      # - REGISTRY_USERNAME=your-github-username
+      # - REGISTRY_PASSWORD=your-ghcr-token
+    volumes:
+      - gate-data:/data
+      - ../policies:/app/policies:ro
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.50.0
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.retention.time=7d'
+    depends_on:
+      - gate
+
+  grafana:
+    image: grafana/grafana:10.3.0
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_AUTH_ANONYMOUS_ENABLED=true
+      - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./observability/grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./grafana-dashboard.json:/etc/grafana/provisioning/dashboards/gate.json:ro
+    depends_on:
+      - prometheus
+
+volumes:
+  gate-data:
+  grafana-data:

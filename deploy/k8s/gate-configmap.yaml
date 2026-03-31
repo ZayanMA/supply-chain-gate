@@ -1,0 +1,101 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gate-policies
+  namespace: gate-system
+  annotations:
+    description: "OPA policy bundle for supply-chain gate. Update this ConfigMap to change policy without redeploying."
+data:
+  # Base policy — shared rules across all environments
+  base.rego: |
+    package gate.policy
+
+    import future.keywords.in
+    import future.keywords.if
+
+    deny contains msg if {
+        input.signing_identity == ""
+        msg := "Image has no valid cosign signature from an approved identity"
+    }
+
+    deny contains msg if {
+        input.signing_identity != ""
+        not approved_issuer(input.signing_issuer)
+        msg := sprintf("Signing issuer '%v' is not in the approved issuers list", [input.signing_issuer])
+    }
+
+    deny contains msg if {
+        input.signing_identity != ""
+        not from_approved_workflow(input.signing_identity)
+        msg := sprintf("Signing identity '%v' does not match any approved workflow pattern", [input.signing_identity])
+    }
+
+    approved_issuer(issuer) if {
+        count(input.allowed_issuers) == 0
+    }
+
+    approved_issuer(issuer) if {
+        count(input.allowed_issuers) > 0
+        issuer in input.allowed_issuers
+    }
+
+    approved_issuer(issuer) if {
+        issuer == "https://token.actions.githubusercontent.com"
+    }
+
+    from_approved_workflow(identity) if {
+        startswith(identity, "https://github.com/")
+        contains(identity, "/.github/workflows/")
+    }
+
+    from_approved_workflow(identity) if {
+        count(input.allowed_repos) == 0
+    }
+
+  # Production policy — strict rules
+  prod.rego: |
+    package gate.policy
+
+    import future.keywords.in
+    import future.keywords.if
+
+    deny contains msg if {
+        input.target_env == "production"
+        input.signing_identity == ""
+        msg := "Production: image must have a valid cosign signature"
+    }
+
+    deny contains msg if {
+        input.target_env == "production"
+        input.signing_identity != ""
+        input.source_ref != ""
+        not prod_allowed_ref(input.source_ref)
+        msg := sprintf("Production: deployments must come from main branch or a version tag, got '%v'", [input.source_ref])
+    }
+
+    deny contains msg if {
+        input.target_env == "production"
+        input.critical_cves > 0
+        msg := sprintf("Production: zero critical CVEs required, found %v", [input.critical_cves])
+    }
+
+    deny contains msg if {
+        input.target_env == "production"
+        input.signing_identity != ""
+        not from_canonical_build_workflow(input.signing_identity)
+        msg := sprintf("Production: signing identity must be from the canonical build workflow, got '%v'", [input.signing_identity])
+    }
+
+    prod_allowed_ref(ref) if { ref == "refs/heads/main" }
+    prod_allowed_ref(ref) if { startswith(ref, "refs/tags/v") }
+    prod_allowed_ref(ref) if { ref == "" }
+
+    from_canonical_build_workflow(identity) if {
+        contains(identity, "/.github/workflows/")
+        contains(identity, "build")
+    }
+
+    from_canonical_build_workflow(identity) if {
+        contains(identity, "/.github/workflows/")
+        contains(identity, "release")
+    }
